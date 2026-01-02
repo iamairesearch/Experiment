@@ -80,6 +80,11 @@ function App() {
     setFileName(file.name)
     setUploadSuccess(false)
 
+    // Create a local URL for the PDF file to display it directly in the browser
+    // This avoids CORS issues and backend persistence problems
+    const localPdfUrl = URL.createObjectURL(file)
+    setPdfUrl(localPdfUrl)
+
     const formData = new FormData()
     formData.append('file', file)
 
@@ -94,7 +99,6 @@ function App() {
       }
 
       const uploadData: UploadResponse = await uploadResponse.json()
-      setPdfUrl(`${API_URL}/pdf/${uploadData.pdf_id}`)
 
       const extractResponse = await fetch(`${API_URL}/extract/${uploadData.pdf_id}?include_images=true`)
       if (!extractResponse.ok) {
@@ -108,6 +112,7 @@ function App() {
       setTimeout(() => setUploadSuccess(false), 3000)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred')
+      // Even if extraction fails, we can still show the PDF
     } finally {
       setIsLoading(false)
     }
