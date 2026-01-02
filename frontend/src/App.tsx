@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { 
   Upload, 
@@ -14,7 +14,8 @@ import {
   X,
   Check,
   AlertCircle,
-  File
+  File,
+  Trash2
 } from 'lucide-react'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
@@ -22,6 +23,22 @@ import 'react-pdf/dist/Page/TextLayer.css'
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+
+const HIGHLIGHT_COLORS = [
+  { name: 'Yellow', color: 'rgba(255, 235, 59, 0.4)', border: 'rgb(255, 235, 59)' },
+  { name: 'Green', color: 'rgba(76, 175, 80, 0.4)', border: 'rgb(76, 175, 80)' },
+  { name: 'Blue', color: 'rgba(33, 150, 243, 0.4)', border: 'rgb(33, 150, 243)' },
+  { name: 'Pink', color: 'rgba(233, 30, 99, 0.4)', border: 'rgb(233, 30, 99)' },
+  { name: 'Orange', color: 'rgba(255, 152, 0, 0.4)', border: 'rgb(255, 152, 0)' },
+]
+
+interface Highlight {
+  id: string
+  page: number
+  text: string
+  color: string
+  rects: { top: number; left: number; width: number; height: number }[]
+}
 
 interface TextBlock {
   page: number
@@ -60,13 +77,21 @@ function App() {
   const [extractedContent, setExtractedContent] = useState<ExtractedContent | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'text' | 'images' | 'overview'>('text')
+  const [activeTab, setActiveTab] = useState<'text' | 'images' | 'overview' | 'highlights'>('text')
   const [highlightMode, setHighlightMode] = useState<boolean>(false)
   const [fileName, setFileName] = useState<string>('')
   const [isDragging, setIsDragging] = useState<boolean>(false)
   const [uploadSuccess, setUploadSuccess] = useState<boolean>(false)
+  const [highlights, setHighlights] = useState<Highlight[]>([])
+  const [showColorPicker, setShowColorPicker] = useState<boolean>(false)
+  const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null)
+  const [selectedText, setSelectedText] = useState<string>('')
+  const [pageTransition, setPageTransition] = useState<'none' | 'left' | 'right'>('none')
+  
+  const pdfContainerRef = useRef<HTMLDivElement>(null)
+  const wheelTimeoutRef = useRef<number | null>(null)
 
-  const handleFileUpload = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload= useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
 
@@ -189,6 +214,128 @@ function App() {
   const goToPage = (page: number) => {
     setCurrentPage(page)
   }
+
+  const handleTextSelection = useCallback(() => {
+    if (!highlightMode) return
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed) {
+      setShowColorPicker(false)
+      return
+    }
+    const text = selection.toString().trim()
+    if (text) {
+      const range = selection.getRangeAt(0)
+      const rect = range.getBoundingClientRect()
+      setSelectedText(text)
+      setSelectionPosition({ x: rect.left + rect.width / 2, y: rect.bottom + 10 })
+      setShowColorPicker(true)
+    }
+  }, [highlightMode])
+
+  const applyHighlight = useCallback((colorIndex: number) => {
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed) return
+    
+    const range = selection.getRangeAt(0)
+    const rects = Array.from(range.getClientRects()).map(rect => {
+      const container = pdfContainerRef.current
+      if (!container) return { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
+      const containerRect = container.getBoundingClientRect()
+      return {
+        top: rect.top - containerRect.top + container.scrollTop,
+        left: rect.left - containerRect.left + container.scrollLeft,
+        width: rect.width,
+        height: rect.height
+      }
+    })
+    
+    const newHighlight: Highlight = {
+      id: Date.now().toString(),
+      page: currentPage,
+      text: selectedText,
+      color: HIGHLIGHT_COLORS[colorIndex].color,
+      rects
+    }
+    
+    setHighlights(prev => [...prev, newHighlight])
+    setShowColorPicker(false)
+    setSelectedText('')
+    selection.removeAllRanges()
+  }, [currentPage, selectedText])
+
+  const removeHighlight = (id: string) => {
+    setHighlights(prev => prev.filter(h => h.id !== id))
+  }
+
+  const clearAllHighlights = () => {
+    setHighlights([])
+  }
+
+  const navigateWithTransition = useCallback((direction: 'prev' | 'next') => {
+    if (direction === 'prev' && currentPage > 1) {
+      setPageTransition('right')
+      setTimeout(() => {
+        setCurrentPage(prev => prev - 1)
+        setPageTransition('none')
+      }, 150)
+    } else if (direction === 'next' && currentPage < numPages) {
+      setPageTransition('left')
+      setTimeout(() => {
+        setCurrentPage(prev => prev + 1)
+        setPageTransition('none')
+      }, 150)
+    }
+  }, [currentPage, numPages])
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!pdfUrl) return
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault()
+        navigateWithTransition('prev')
+      } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault()
+        navigateWithTransition('next')
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [pdfUrl, navigateWithTransition])
+
+  useEffect(() => {
+    const container = pdfContainerRef.current
+    if (!container) return
+    
+    const handleWheel = (e: WheelEvent) => {
+      const { scrollTop, scrollHeight, clientHeight } = container
+      const atTop = scrollTop === 0
+      const atBottom = scrollTop + clientHeight >= scrollHeight - 5
+      
+      if ((e.deltaY < 0 && atTop) || (e.deltaY > 0 && atBottom)) {
+        if (wheelTimeoutRef.current) return
+        
+        wheelTimeoutRef.current = window.setTimeout(() => {
+          wheelTimeoutRef.current = null
+        }, 500)
+        
+        if (e.deltaY < 0 && atTop) {
+          navigateWithTransition('prev')
+        } else if (e.deltaY > 0 && atBottom) {
+          navigateWithTransition('next')
+        }
+      }
+    }
+    
+    container.addEventListener('wheel', handleWheel, { passive: true })
+    return () => container.removeEventListener('wheel', handleWheel)
+  }, [navigateWithTransition])
+
+  useEffect(() => {
+    document.addEventListener('mouseup', handleTextSelection)
+    return () => document.removeEventListener('mouseup', handleTextSelection)
+  }, [handleTextSelection])
+
+  const currentPageHighlights = highlights.filter(h => h.page === currentPage)
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100">
@@ -360,14 +507,22 @@ function App() {
                   </div>
                 </div>
               </div>
-              <div className={`p-6 overflow-auto bg-slate-100/50 flex justify-center min-h-96 ${highlightMode ? 'text-selection-enabled' : ''}`} style={{ maxHeight: 'calc(100vh - 280px)' }}>
+              <div 
+                ref={pdfContainerRef}
+                className={`p-6 overflow-auto bg-slate-100/50 flex justify-center min-h-96 relative ${highlightMode ? 'text-selection-enabled cursor-text' : ''}`} 
+                style={{ maxHeight: 'calc(100vh - 280px)' }}
+              >
                 {isLoading ? (
                   <div className="flex flex-col items-center justify-center h-96 gap-4">
                     <div className="w-12 h-12 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin"></div>
                     <p className="text-slate-500 font-medium">Loading PDF...</p>
                   </div>
                 ) : (
-                  <div className="shadow-2xl shadow-slate-300/50 rounded-lg overflow-hidden">
+                  <div className={`shadow-2xl shadow-slate-300/50 rounded-lg overflow-hidden relative transition-all duration-150 ${
+                    pageTransition === 'left' ? 'opacity-0 -translate-x-4' : 
+                    pageTransition === 'right' ? 'opacity-0 translate-x-4' : 
+                    'opacity-100 translate-x-0'
+                  }`}>
                     <Document
                       file={pdfUrl}
                       onLoadSuccess={onDocumentLoadSuccess}
@@ -392,6 +547,51 @@ function App() {
                         className="pdf-page"
                       />
                     </Document>
+                    {currentPageHighlights.map(highlight => (
+                      highlight.rects.map((rect, idx) => (
+                        <div
+                          key={`${highlight.id}-${idx}`}
+                          className="absolute pointer-events-none rounded-sm"
+                          style={{
+                            top: rect.top,
+                            left: rect.left,
+                            width: rect.width,
+                            height: rect.height,
+                            backgroundColor: highlight.color,
+                          }}
+                        />
+                      ))
+                    ))}
+                  </div>
+                )}
+                {showColorPicker && selectionPosition && (
+                  <div 
+                    className="fixed z-50 bg-white rounded-xl shadow-2xl border border-slate-200 p-3 flex gap-2"
+                    style={{ 
+                      left: selectionPosition.x, 
+                      top: selectionPosition.y,
+                      transform: 'translateX(-50%)'
+                    }}
+                  >
+                    {HIGHLIGHT_COLORS.map((color, idx) => (
+                      <button
+                        key={color.name}
+                        onClick={() => applyHighlight(idx)}
+                        className="w-8 h-8 rounded-full border-2 hover:scale-110 transition-transform"
+                        style={{ 
+                          backgroundColor: color.color,
+                          borderColor: color.border
+                        }}
+                        title={color.name}
+                      />
+                    ))}
+                    <button
+                      onClick={() => setShowColorPicker(false)}
+                      className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center transition-colors"
+                      title="Cancel"
+                    >
+                      <X className="w-4 h-4 text-slate-500" />
+                    </button>
                   </div>
                 )}
               </div>
@@ -437,6 +637,22 @@ function App() {
                   >
                     <Layers className="w-4 h-4" />
                     Pages
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('highlights')}
+                    className={`flex-1 px-4 py-4 text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+                      activeTab === 'highlights'
+                        ? 'text-indigo-600 border-b-2 border-indigo-600 bg-white'
+                        : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                    }`}
+                  >
+                    <Highlighter className="w-4 h-4" />
+                    Highlights
+                    {highlights.length > 0 && (
+                      <span className="ml-1 px-2 py-0.5 bg-amber-100 text-amber-600 rounded-full text-xs">
+                        {highlights.length}
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>
@@ -627,6 +843,70 @@ function App() {
                         )
                       })}
                     </div>
+                  </div>
+                )}
+
+                {activeTab === 'highlights' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between mb-4">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 bg-amber-100 rounded-lg flex items-center justify-center">
+                          <Highlighter className="w-4 h-4 text-amber-600" />
+                        </div>
+                        <h3 className="font-bold text-slate-800">
+                          Your Highlights
+                        </h3>
+                      </div>
+                      {highlights.length > 0 && (
+                        <button
+                          onClick={clearAllHighlights}
+                          className="text-xs text-red-500 hover:text-red-700 flex items-center gap-1 px-2 py-1 rounded hover:bg-red-50 transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+                    {highlights.length > 0 ? (
+                      <div className="space-y-3">
+                        {highlights.map((highlight) => (
+                          <div
+                            key={highlight.id}
+                            className="p-3 rounded-xl border border-slate-200 hover:border-indigo-200 hover:shadow-md transition-all duration-200 group"
+                            style={{ borderLeftWidth: '4px', borderLeftColor: highlight.color.replace('0.4', '1') }}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm text-slate-700 line-clamp-3">
+                                  "{highlight.text}"
+                                </p>
+                                <button
+                                  onClick={() => goToPage(highlight.page)}
+                                  className="mt-2 text-xs text-indigo-500 hover:text-indigo-700"
+                                >
+                                  Page {highlight.page}
+                                </button>
+                              </div>
+                              <button
+                                onClick={() => removeHighlight(highlight.id)}
+                                className="p-1 rounded hover:bg-red-50 text-slate-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all"
+                                title="Remove highlight"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-8 bg-slate-50 rounded-xl text-center">
+                        <Highlighter className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+                        <p className="text-sm text-slate-500 mb-2">No highlights yet</p>
+                        <p className="text-xs text-slate-400">
+                          Click the highlighter button above, then select text in the PDF to highlight it
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
